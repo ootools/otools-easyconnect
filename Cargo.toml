@@ -1,5 +1,5 @@
 [workspace]
-members = ["native/service"]
+members = ["native/service", "vendor/ec-compat"]
 resolver = "2"
 
 [workspace.package]

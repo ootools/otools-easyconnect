@@ -91,8 +91,15 @@ pub fn auth_summary(data: &[u8], source: &str) -> Result<AuthSummary> {
             .find(|node| node.is_element() && node.tag_name().name() == "Auth")
             .ok_or_else(|| Error(format!("{source}: missing Auth element")))?
     };
-    let error_code = safe_int(&first_descendant_text(auth, "ErrorCode"), 0);
-    let next_service = safe_next_service(&first_descendant_text(auth, "NextService"));
+    let error = first_descendant_text(auth, "ErrorCode");
+    let result_code = first_descendant_text(auth,"Result");
+    let error_code = safe_int(if error.is_empty() { &result_code } else { &error },0);
+    let mut next_service = safe_next_service(&first_descendant_text(auth, "NextService"));
+    if next_service.is_empty() {
+        next_service = match first_descendant_text(auth,"NextAuth").as_str() {
+            "" | "0" => String::new(), "2" => "auth/sms".into(), "7" => "auth/token".into(), _ => "auth/unknown".into(),
+        };
+    }
     let fields = auth
         .descendants()
         .filter(|node| node.is_element())
@@ -208,5 +215,20 @@ mod tests {
         assert!(!serialized.contains("secret-session"));
         assert!(!serialized.contains("secret-csrf"));
         assert!(!serialized.contains("private-note"));
+    }
+}
+
+#[cfg(test)]
+mod ot_sms_compat_tests {
+    use super::*;
+    #[test] fn legacy_nextauth_sms_is_not_authenticated() {
+        let s=auth_summary(b"<Auth><Result>1</Result><NextAuth>2</NextAuth></Auth>","test").unwrap();
+        assert_eq!(s.state,AuthState::SmsRequired);
+    }
+    #[test] fn legacy_sms_success_with_result_only_is_accepted() {
+        assert_eq!(auth_summary(b"<Auth><Result>1</Result><NextAuth>0</NextAuth></Auth>","test").unwrap().state,AuthState::Authenticated);
+    }
+    #[test] fn ambiguous_result_two_is_not_success() {
+        assert_ne!(auth_summary(b"<Auth><Result>2</Result></Auth>","test").unwrap().state,AuthState::Authenticated);
     }
 }

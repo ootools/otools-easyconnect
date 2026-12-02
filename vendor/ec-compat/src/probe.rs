@@ -156,6 +156,7 @@ pub struct GatewaySession {
     user_agent: String,
     client: Client,
     cookie_stats: Arc<Mutex<CookieStats>>,
+    cookie_jar: Arc<reqwest::cookie::Jar>,
 }
 
 impl GatewaySession {
@@ -181,6 +182,7 @@ impl GatewaySession {
         {
             return Err(Error("gateway user agent has an invalid shape".into()));
         }
+        let cookie_jar = Arc::new(reqwest::cookie::Jar::default());
         let client = Client::builder()
             .use_preconfigured_tls(crate::trust::tls_config(pin)?)
             .timeout(Duration::from_secs(timeout))
@@ -190,7 +192,7 @@ impl GatewaySession {
             // A VPN bootstrap must not recursively inherit HTTPS_PROXY. This
             // does not bypass a packet-tunnel/default route such as a TUN VPN.
             .no_proxy()
-            .cookie_store(true)
+            .cookie_provider(cookie_jar.clone())
             .build()
             .map_err(|error| Error(format!("cannot build HTTPS session: {error}")))?;
         Ok(Self {
@@ -198,6 +200,17 @@ impl GatewaySession {
             user_agent,
             client,
             cookie_stats: Arc::new(Mutex::new(CookieStats::default())),
+            cookie_jar,
+        })
+    }
+
+    pub(crate) fn session_cookie(&self) -> Option<Zeroizing<String>> {
+        use reqwest::cookie::CookieStore;
+        let url = Url::parse(&format!("{}/por/",self.base_url.trim_end_matches('/'))).ok()?;
+        let cookies = self.cookie_jar.cookies(&url)?;
+        cookies.to_str().ok()?.split(';').find_map(|part| {
+            let (key, value) = part.trim().split_once('=')?;
+            key.eq_ignore_ascii_case("TWFID").then(|| Zeroizing::new(value.to_owned()))
         })
     }
 
@@ -1098,5 +1111,15 @@ mod tests {
         assert_eq!(gateway_request_attempts(&reqwest::Method::GET, true), 1);
         assert_eq!(gateway_request_attempts(&reqwest::Method::POST, false), 1);
         assert_eq!(gateway_request_attempts(&reqwest::Method::POST, true), 1);
+    }
+}
+
+#[cfg(test)] mod ot_sms_cookie_tests {
+    use super::*;
+    #[test] fn sms_cookie_lookup_preserves_gateway_cookie_path() {
+        let session=GatewaySession::new("https://gateway.example".into(),"EasyConnect_mac".into(),2).unwrap();
+        let url=Url::parse("https://gateway.example/por/login_auth.csp").unwrap();
+        session.cookie_jar.add_cookie_str("TWFID=0123456789abcdef; Path=/por; Secure",&url);
+        assert_eq!(session.session_cookie().as_deref().map(|v|v.as_str()),Some("0123456789abcdef"));
     }
 }

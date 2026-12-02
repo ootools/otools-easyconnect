@@ -41,6 +41,27 @@ impl AuthenticatedEngineSession {
         self.renewal.confirmations()
     }
     pub fn authenticate(config: &Value, username: &str, password: &str) -> Result<Self> {
+        let (http, login, modulus, exponent) = authenticate_http_with_key(config, username, password)?;
+        Self::from_authenticated_http(config, http, login, modulus, exponent)
+    }
+
+    pub(crate) fn from_authenticated_http(
+        config: &Value, http: GatewaySession, mut login: Zeroizing<Vec<u8>>,
+        modulus: Zeroizing<String>, exponent: u64,
+    ) -> Result<Self> {
+        // SMS gateways may return the updated session ID only as a cookie.
+        if first_descendant_text(parse_xml(&login, "authenticated login")?.root_element(), "TwfID").is_empty() {
+            if let Some(session_id) = http.session_cookie() {
+                if session_id.len() == 16 && session_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    let text = String::from_utf8(login.to_vec()).map_err(|_| Error("invalid login encoding".into()))?;
+                    if let Some(end) = text.rfind("</Auth>") {
+                        let mut updated = Zeroizing::new(text);
+                        updated.insert_str(end, &format!("<TwfID>{}</TwfID>", session_id.as_str()));
+                        login = Zeroizing::new(updated.as_bytes().to_vec());
+                    }
+                }
+            }
+        }
         let base_url = required_text(config, "base_url")?;
         let parsed_url = Url::parse(base_url).map_err(|_| Error("invalid gateway URL".into()))?;
         let gateway_host = parsed_url
@@ -56,8 +77,6 @@ impl AuthenticatedEngineSession {
             .as_str()
             .map(parse_sha256_pin)
             .transpose()?;
-        let (http, login, modulus, exponent) =
-            authenticate_http_with_key(config, username, password)?;
         let login_summary = auth_summary(&login, "engine password login")?;
         if login_summary.state != AuthState::Authenticated {
             return Err(Error(format!(
@@ -136,13 +155,14 @@ impl AuthenticatedEngineSession {
             self.timeout,
             self.https_pin,
         )?;
-        let mut plane = EasyConnectDataPlane::connect(
+        let plane = EasyConnectDataPlane::connect(
             &self.gateway_host,
             &acquisition,
             self.timeout,
             self.configured_certificate_pin.as_ref(),
         )?;
-        plane.start_session_renewal(&self.modern_session, self.renewal.clone())?;
+        // OTools: never enable plaintext, unauthenticated TIMQ renewal by default.
+        // HTTP session status and explicit reauthentication remain available.
         Ok(plane)
     }
 
@@ -331,7 +351,7 @@ pub(crate) fn authenticate_http(
     authenticate_http_with_key(config, username, password).map(|(http, login, _, _)| (http, login))
 }
 
-fn authenticate_http_with_key(
+pub(crate) fn authenticate_http_with_key(
     config: &Value,
     username: &str,
     password: &str,
