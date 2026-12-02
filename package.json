@@ -1,0 +1,25 @@
+{
+  "name": "otools-easyconnect",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1 --port 6586 --strictPort",
+    "preview": "vite preview --host 127.0.0.1 --port 6587 --strictPort"
+  },
+  "dependencies": {
+    "vue": "^3.5.27",
+    "otools-plugin-sdk": "^0.4.0",
+    "lucide-vue-next": "^0.468.0"
+  },
+  "devDependencies": {
+    "vite": "^6.4.1",
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.1.4",
+    "@vitejs/plugin-vue": "^5.2.4"
+  }
+}
