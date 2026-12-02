@@ -1,47 +1,55 @@
 name: release-plugin
 run-name: "EasyConnect 插件 · ${{ github.ref_name }}"
-
 on:
   push:
     tags: ["v*"]
-
 permissions:
   contents: read
-
 concurrency:
   group: plugin-release-${{ github.ref }}
   cancel-in-progress: false
-
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            runner: macos-15
+          - target: macos-intel
+            runner: macos-15-intel
+          - target: windows
+            runner: windows-2022
+          - target: windows-arm
+            runner: windows-11-arm
+          - target: linux
+            runner: ubuntu-22.04
+          - target: linux-arm
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
+        with: {persist-credentials: false}
       - uses: pnpm/action-setup@v4
-        with:
-          version: 11.25.0
-
+        with: {version: 11.25.0}
       - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-
+        with: {node-version: "22", cache: pnpm}
+      - uses: dtolnay/rust-toolchain@stable
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
-
-      - name: 构建并校验 macOS arm64 插件
-        run: pnpm run build && pnpm run build:native && pnpm run pack:plugin && pnpm run verify:plugin
-
+      - name: 构建并校验平台插件
+        shell: bash
+        run: |
+          pnpm run build
+          node scripts/build-native.mjs --target "${{ matrix.target }}"
+          node scripts/pack-plugin.mjs --target "${{ matrix.target }}" --out "dist-pack/${{ matrix.target }}"
+          node scripts/verify-plugin.mjs "dist-pack/${{ matrix.target }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: easyconnect-macos
-          path: dist-pack/
+          name: easyconnect-${{ matrix.target }}
+          path: dist-pack/${{ matrix.target }}/
           if-no-files-found: error
           retention-days: 14
-
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -50,43 +58,36 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
+        with: {ref: ${{ github.ref }}, persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: "22"}
       - uses: actions/download-artifact@v4
-        with:
-          name: easyconnect-macos
-          path: release-assets
-
-      - name: 创建 Release 并上传资产
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+        with: {pattern: easyconnect-*, path: release-assets, merge-multiple: false}
+      - name: 创建 Release 并上传六平台资产
+        env: {GH_TOKEN: '${{ github.token }}', RELEASE_TAG: '${{ github.ref_name }}'}
         shell: bash
         run: |
           set -euo pipefail
-          export RELEASE_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('release-assets/plugin.json','utf8')).version")"
+          version="$(node -p "JSON.parse(require('fs').readFileSync('release-assets/easyconnect-macos/plugin.json','utf8')).version")"
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag \
-              --title "EasyConnect v${RELEASE_VERSION}" \
-              --notes "macOS Apple Silicon 首发：多 VPN 常驻切换、独立/统一 SOCKS5、TUN helper、短信验证码。"
+            gh release create "$RELEASE_TAG" --verify-tag --title "EasyConnect v${version}" --notes "六平台原生插件：macOS、Windows、Linux。"
           fi
-          oplg="$(find release-assets -type f -name '*.oplg' -print -quit)"
-          test -n "$oplg"
-          gh release upload "$RELEASE_TAG" "$oplg" \
-            release-assets/plugin.json release-assets/logo.svg release-assets/SHA256SUMS \
-            --clobber
-
+          for dir in release-assets/easyconnect-*/; do
+            gh release upload "$RELEASE_TAG" "$dir"*.oplg "$dir"plugin.json "$dir"logo.svg "$dir"SHA256SUMS --clobber
+          done
+      - name: 汇总六平台元数据
+        run: |
+          cat > release-assets/meta.json <<'JSON'
+          {"platforms":["macos","macos-intel","windows","windows-arm","linux","linux-arm"]}
+          JSON
       - name: 发布到 OTools 插件市场
         env:
           XYCLOUD_PAT: ${{ secrets.XYCLOUD_PAT }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-          PLUGIN_MANIFEST: release-assets/plugin.json
+          PLUGIN_MANIFEST: release-assets/easyconnect-macos/plugin.json
           PACK_META: release-assets/meta.json
           OTOOLS_MARKET_API: ${{ vars.OTOOLS_MARKET_API || 'https://otools-api.lingyun.net/api/v1/otools/plugin/publish' }}
         run: |
-          export RELEASE_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('release-assets/plugin.json','utf8')).version")"
-          export RELEASE_VERSION
+          export RELEASE_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('release-assets/easyconnect-macos/plugin.json','utf8')).version")"
           node scripts/publish-market.mjs

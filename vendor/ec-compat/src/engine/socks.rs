@@ -59,7 +59,7 @@ impl SocksServer {
         resolver: Arc<dyn NameResolver>,
         policy: Arc<RoutePolicy>,
     ) -> Result<Self> {
-        if !bind.ip().is_loopback()  {
+        if !bind.ip().is_loopback() {
             return Err(Error(
                 "SOCKS5 listener must use a nonzero loopback address".into(),
             ));
@@ -84,7 +84,9 @@ impl SocksServer {
 }
 
 impl BoundSocksServer {
-    pub fn local_addr(&self) -> std::io::Result<SocketAddr> { self.listener.local_addr() }
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
 
     pub async fn serve(self) -> Result<()> {
         let mut connections = tokio::task::JoinSet::new();

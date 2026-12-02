@@ -92,12 +92,22 @@ pub fn auth_summary(data: &[u8], source: &str) -> Result<AuthSummary> {
             .ok_or_else(|| Error(format!("{source}: missing Auth element")))?
     };
     let error = first_descendant_text(auth, "ErrorCode");
-    let result_code = first_descendant_text(auth,"Result");
-    let error_code = safe_int(if error.is_empty() { &result_code } else { &error },0);
+    let result_code = first_descendant_text(auth, "Result");
+    let error_code = safe_int(
+        if error.is_empty() {
+            &result_code
+        } else {
+            &error
+        },
+        0,
+    );
     let mut next_service = safe_next_service(&first_descendant_text(auth, "NextService"));
     if next_service.is_empty() {
-        next_service = match first_descendant_text(auth,"NextAuth").as_str() {
-            "" | "0" => String::new(), "2" => "auth/sms".into(), "7" => "auth/token".into(), _ => "auth/unknown".into(),
+        next_service = match first_descendant_text(auth, "NextAuth").as_str() {
+            "" | "0" => String::new(),
+            "2" => "auth/sms".into(),
+            "7" => "auth/token".into(),
+            _ => "auth/unknown".into(),
         };
     }
     let fields = auth
@@ -221,14 +231,34 @@ mod tests {
 #[cfg(test)]
 mod ot_sms_compat_tests {
     use super::*;
-    #[test] fn legacy_nextauth_sms_is_not_authenticated() {
-        let s=auth_summary(b"<Auth><Result>1</Result><NextAuth>2</NextAuth></Auth>","test").unwrap();
-        assert_eq!(s.state,AuthState::SmsRequired);
+    #[test]
+    fn legacy_nextauth_sms_is_not_authenticated() {
+        let s = auth_summary(
+            b"<Auth><Result>1</Result><NextAuth>2</NextAuth></Auth>",
+            "test",
+        )
+        .unwrap();
+        assert_eq!(s.state, AuthState::SmsRequired);
     }
-    #[test] fn legacy_sms_success_with_result_only_is_accepted() {
-        assert_eq!(auth_summary(b"<Auth><Result>1</Result><NextAuth>0</NextAuth></Auth>","test").unwrap().state,AuthState::Authenticated);
+    #[test]
+    fn legacy_sms_success_with_result_only_is_accepted() {
+        assert_eq!(
+            auth_summary(
+                b"<Auth><Result>1</Result><NextAuth>0</NextAuth></Auth>",
+                "test"
+            )
+            .unwrap()
+            .state,
+            AuthState::Authenticated
+        );
     }
-    #[test] fn ambiguous_result_two_is_not_success() {
-        assert_ne!(auth_summary(b"<Auth><Result>2</Result></Auth>","test").unwrap().state,AuthState::Authenticated);
+    #[test]
+    fn ambiguous_result_two_is_not_success() {
+        assert_ne!(
+            auth_summary(b"<Auth><Result>2</Result></Auth>", "test")
+                .unwrap()
+                .state,
+            AuthState::Authenticated
+        );
     }
 }

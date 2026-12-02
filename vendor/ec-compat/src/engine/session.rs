@@ -41,19 +41,29 @@ impl AuthenticatedEngineSession {
         self.renewal.confirmations()
     }
     pub fn authenticate(config: &Value, username: &str, password: &str) -> Result<Self> {
-        let (http, login, modulus, exponent) = authenticate_http_with_key(config, username, password)?;
+        let (http, login, modulus, exponent) =
+            authenticate_http_with_key(config, username, password)?;
         Self::from_authenticated_http(config, http, login, modulus, exponent)
     }
 
     pub(crate) fn from_authenticated_http(
-        config: &Value, http: GatewaySession, mut login: Zeroizing<Vec<u8>>,
-        modulus: Zeroizing<String>, exponent: u64,
+        config: &Value,
+        http: GatewaySession,
+        mut login: Zeroizing<Vec<u8>>,
+        modulus: Zeroizing<String>,
+        exponent: u64,
     ) -> Result<Self> {
         // SMS gateways may return the updated session ID only as a cookie.
-        if first_descendant_text(parse_xml(&login, "authenticated login")?.root_element(), "TwfID").is_empty() {
+        if first_descendant_text(
+            parse_xml(&login, "authenticated login")?.root_element(),
+            "TwfID",
+        )
+        .is_empty()
+        {
             if let Some(session_id) = http.session_cookie() {
                 if session_id.len() == 16 && session_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                    let text = String::from_utf8(login.to_vec()).map_err(|_| Error("invalid login encoding".into()))?;
+                    let text = String::from_utf8(login.to_vec())
+                        .map_err(|_| Error("invalid login encoding".into()))?;
                     if let Some(end) = text.rfind("</Auth>") {
                         let mut updated = Zeroizing::new(text);
                         updated.insert_str(end, &format!("<TwfID>{}</TwfID>", session_id.as_str()));

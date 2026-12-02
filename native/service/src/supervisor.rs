@@ -407,7 +407,6 @@ pub async fn run() -> Result<()> {
     emit(&json!({"event":"ready","protocol":1}));
     s.publish();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         tokio::select! {
          line=input.recv()=>{let Some(line)=line else{break;};let mut request:Request=match serde_json::from_str(&line){Ok(v)=>v,Err(_)=>{emit(&response(Value::Null,Err(RpcError{code:"invalid_request".into(),message:"请求格式无效".into()})));continue;}};
@@ -417,7 +416,6 @@ pub async fn run() -> Result<()> {
          },
          event=events.recv()=>{if let Some((id,attempt,event))=event{if s.workers.get(&id).is_some_and(|w|w.attempt==attempt){if let Ok(state)=serde_json::from_value::<Session>(event["session"].clone()){if state.profile_id==id&&state.attempt_id==attempt{s.sessions.insert(id,state);s.refresh_selection().await;s.publish();}}}}},
          _=tick.tick()=>{if let Some(tunnel)=s.tunnel.as_mut(){if let Err(e)=tunnel.ping(){let message=e.to_string();s.stop_tun();s.tun.state="error".into();s.tun.error=Some(message);s.publish();}}let mut ended=vec![];for(id,w)in &mut s.workers{if w.child.try_wait()?.is_some(){ended.push(id.clone());}}for id in ended{s.workers.remove(&id);if let Some(state)=s.sessions.get_mut(&id){if !["error","disconnected"].contains(&state.status.as_str()){state.status="error".into();state.error=Some("连接进程已停止，请重新连接".into());}state.socks_address=None;state.challenge=None;}s.refresh_selection().await;s.publish();}},
-         _=terminate.recv()=>break,
          _=tokio::signal::ctrl_c()=>break
         }
     }

@@ -206,11 +206,12 @@ impl GatewaySession {
 
     pub(crate) fn session_cookie(&self) -> Option<Zeroizing<String>> {
         use reqwest::cookie::CookieStore;
-        let url = Url::parse(&format!("{}/por/",self.base_url.trim_end_matches('/'))).ok()?;
+        let url = Url::parse(&format!("{}/por/", self.base_url.trim_end_matches('/'))).ok()?;
         let cookies = self.cookie_jar.cookies(&url)?;
         cookies.to_str().ok()?.split(';').find_map(|part| {
             let (key, value) = part.trim().split_once('=')?;
-            key.eq_ignore_ascii_case("TWFID").then(|| Zeroizing::new(value.to_owned()))
+            key.eq_ignore_ascii_case("TWFID")
+                .then(|| Zeroizing::new(value.to_owned()))
         })
     }
 
@@ -1114,12 +1115,24 @@ mod tests {
     }
 }
 
-#[cfg(test)] mod ot_sms_cookie_tests {
+#[cfg(test)]
+mod ot_sms_cookie_tests {
     use super::*;
-    #[test] fn sms_cookie_lookup_preserves_gateway_cookie_path() {
-        let session=GatewaySession::new("https://gateway.example".into(),"EasyConnect_mac".into(),2).unwrap();
-        let url=Url::parse("https://gateway.example/por/login_auth.csp").unwrap();
-        session.cookie_jar.add_cookie_str("TWFID=0123456789abcdef; Path=/por; Secure",&url);
-        assert_eq!(session.session_cookie().as_deref().map(|v|v.as_str()),Some("0123456789abcdef"));
+    #[test]
+    fn sms_cookie_lookup_preserves_gateway_cookie_path() {
+        let session = GatewaySession::new(
+            "https://gateway.example".into(),
+            "EasyConnect_mac".into(),
+            2,
+        )
+        .unwrap();
+        let url = Url::parse("https://gateway.example/por/login_auth.csp").unwrap();
+        session
+            .cookie_jar
+            .add_cookie_str("TWFID=0123456789abcdef; Path=/por; Secure", &url);
+        assert_eq!(
+            session.session_cookie().as_deref().map(|v| v.as_str()),
+            Some("0123456789abcdef")
+        );
     }
 }
