@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-pack/
+bin/
+target/
+.superpowers/
+.probe/
+.data/
+*.log
+.env
+.DS_Store
