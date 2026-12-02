@@ -26,7 +26,7 @@ jobs:
         run: pnpm pack
       - name: Release
         env: {GH_TOKEN: '${{ github.token }}'}
-        run: gh release create "$GITHUB_REF_NAME" --title "EasyConnect $GITHUB_REF_NAME" --generate-notes dist-pack/*.oplg dist-pack/plugin.json dist-pack/logo.svg dist-pack/SHA256SUMS
+        run: gh release create "$GITHUB_REF_NAME" --title "EasyConnect $GITHUB_REF_NAME" --generate-notes dist-pack/otools-easyconnect-0.1.0-macos.oplg dist-pack/plugin.json dist-pack/logo.svg dist-pack/SHA256SUMS
       - name: Publish marketplace
         if: github.event_name == 'push' || inputs.publish_market
         env:
