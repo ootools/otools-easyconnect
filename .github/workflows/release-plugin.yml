@@ -62,7 +62,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: "22"}
       - uses: actions/download-artifact@v4
-        with: {pattern: easyconnect-*, path: release-assets, merge-multiple: false}
+        with: {pattern: 'easyconnect-*', path: release-assets, merge-multiple: false}
       - name: 创建 Release 并上传六平台资产
         env: {GH_TOKEN: '${{ github.token }}', RELEASE_TAG: '${{ github.ref_name }}'}
         shell: bash
