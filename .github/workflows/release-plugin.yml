@@ -33,7 +33,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 构建并校验 macOS arm64 插件
-        run: pnpm pack
+        run: pnpm run build && pnpm run build:native && pnpm run pack:plugin && pnpm run verify:plugin
 
       - uses: actions/upload-artifact@v4
         with:
