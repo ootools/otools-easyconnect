@@ -1,0 +1,7 @@
+export interface Profile {id:string;name:string;gateway:string;username:string;socksPort:number|null;autoReconnect:boolean;savePassword:boolean;routes:string[];domains:string[];dnsServers:string[];httpsFingerprint:string|null;tunnelFingerprint:string|null}
+export interface Challenge{profileId:string;attemptId:string;challengeId:string;maskedPhone?:string;resendAt?:number;expiresAt?:number;sent:boolean}
+export interface Session{profileId:string;attemptId:string;status:string;socksAddress?:string;assignedIp?:string;connectedAt?:number;uploaded:number;downloaded:number;error?:string;challenge?:Challenge;resources:string[];domains:string[];dnsServers:string[]}
+export interface Settings{proxyPort:number;theme:'system'|'light'|'dark';language:'zh-CN'|'en'}
+export interface Snapshot{profiles:Profile[];sessions:Session[];selectedId:string|null;proxyAddress:string;settings:Settings;tun:{enabled:boolean;state:string;interface?:string;error?:string};version?:string}
+export const emptySnapshot=():Snapshot=>({profiles:[],sessions:[],selectedId:null,proxyAddress:'127.0.0.1:17890',settings:{proxyPort:17890,theme:'system',language:'zh-CN'},tun:{enabled:false,state:'idle'}});
+export function blankProfile():Profile{return{id:crypto.randomUUID(),name:'',gateway:'',username:'',socksPort:null,autoReconnect:true,savePassword:false,routes:[],domains:[],dnsServers:[],httpsFingerprint:null,tunnelFingerprint:null};}

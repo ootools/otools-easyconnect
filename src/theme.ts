@@ -1,0 +1,1 @@
+export function applyTheme(theme='system'){const injected=window.__OTOOLS_THEME__;const dark=theme==='dark'||(theme==='system'&&(injected?.isDark??(injected?.mode==='dark'||(!injected&&matchMedia('(prefers-color-scheme: dark)').matches))));document.documentElement.classList.toggle('dark',!!dark);document.documentElement.style.colorScheme=dark?'dark':'light';}
