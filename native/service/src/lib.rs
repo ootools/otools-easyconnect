@@ -10,3 +10,5 @@ pub mod keychain;
 pub mod resources;
 pub mod supervisor;
 pub mod worker;
+
+pub mod tun;

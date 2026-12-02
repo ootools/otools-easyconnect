@@ -30,6 +30,7 @@ struct Supervisor {
     proxy_task: tokio::task::JoinHandle<Result<()>>,
     sender: mpsc::Sender<(String, String, Value)>,
     tun: TunState,
+    tunnel: Option<crate::tun::Tun>,
 }
 impl Supervisor {
     fn snapshot(&self) -> Value {
@@ -50,7 +51,56 @@ impl Supervisor {
             .and_then(|s| s.parse().ok());
         self.selection.set(endpoint).await;
     }
+    async fn tun_plan(&self, id: &str) -> Result<otools_vpn_helper::plan::Plan> {
+        let session = self
+            .sessions
+            .get(id)
+            .filter(|s| s.status == "connected")
+            .ok_or_else(|| anyhow::anyhow!("请先连接 VPN"))?;
+        let mut gateways = std::collections::BTreeSet::new();
+        for p in self
+            .store
+            .profiles()
+            .iter()
+            .filter(|p| self.workers.contains_key(&p.id) || p.id == id)
+        {
+            let u = url::Url::parse(&p.gateway)?;
+            let addresses = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::lookup_host((
+                    u.host_str().unwrap(),
+                    u.port_or_known_default().unwrap(),
+                )),
+            )
+            .await??;
+            for a in addresses {
+                if let std::net::IpAddr::V4(ip) = a.ip() {
+                    gateways.insert(ip);
+                }
+            }
+        }
+        let plan = otools_vpn_helper::plan::Plan {
+            lease: uuid::Uuid::new_v4().simple().to_string(),
+            routes: session.resources.clone(),
+            domains: session.domains.clone(),
+            dns: session
+                .dns_servers
+                .iter()
+                .map(|s| s.parse())
+                .collect::<std::result::Result<_, _>>()?,
+            gateways: gateways.into_iter().collect(),
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+    fn stop_tun(&mut self) {
+        self.tunnel.take();
+        self.tun = TunState::default();
+    }
     async fn stop(&mut self, id: &str) -> Result<()> {
+        if self.tun.enabled && self.selected.as_deref() == Some(id) {
+            self.stop_tun();
+        }
         if let Some(mut w) = self.workers.remove(id) {
             let _ = w.input.write_all(b"{\"method\":\"disconnect\"}\n").await;
             drop(w.input);
@@ -108,6 +158,26 @@ impl Supervisor {
                     .find(|p| p.id == id)
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!("连接不存在"))?;
+                if let Some(tunnel) = self.tunnel.as_mut() {
+                    let mut plan = tunnel.plan.clone();
+                    let u = url::Url::parse(&p.gateway)?;
+                    let addresses = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        tokio::net::lookup_host((
+                            u.host_str().unwrap(),
+                            u.port_or_known_default().unwrap(),
+                        )),
+                    )
+                    .await??;
+                    for a in addresses {
+                        if let std::net::IpAddr::V4(ip) = a.ip() {
+                            if !plan.gateways.contains(&ip) {
+                                plan.gateways.push(ip);
+                            }
+                        }
+                    }
+                    tunnel.update(plan)?;
+                }
                 let mut password =
                     if let Some(password) = params["password"].as_str().filter(|s| !s.is_empty()) {
                         zeroize::Zeroizing::new(password.to_owned())
@@ -189,7 +259,19 @@ impl Supervisor {
                         .is_some_and(|s| s.status == "connected"),
                     "只能切换到已连接的 VPN"
                 );
-                ensure!(!self.tun.enabled, "请先关闭 TUN 再切换");
+                if self.tun.enabled {
+                    let plan = self.tun_plan(&id).await?;
+                    self.selection.set(None).await;
+                    let update = self
+                        .tunnel
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("TUN 未就绪"))?
+                        .update(plan);
+                    if let Err(error) = update {
+                        self.refresh_selection().await;
+                        return Err(error);
+                    }
+                }
                 self.selected = Some(id);
                 self.refresh_selection().await;
             }
@@ -245,9 +327,27 @@ impl Supervisor {
             "credentials.delete" => {
                 keychain::delete(&id)?;
             }
-            "tun.enable" => bail!("TUN helper 尚未初始化"),
+            "tun.enable" => {
+                ensure!(self.tunnel.is_none(), "TUN 已开启");
+                let id = self
+                    .selected
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("请先选择已连接的 VPN"))?;
+                let plan = self.tun_plan(&id).await?;
+                let port = self.store.settings().proxy_port;
+                let tunnel =
+                    tokio::task::spawn_blocking(move || crate::tun::Tun::enable(plan, port))
+                        .await??;
+                self.tun = TunState {
+                    enabled: true,
+                    state: "active".into(),
+                    interface: Some(tunnel.interface.clone()),
+                    error: None,
+                };
+                self.tunnel = Some(tunnel);
+            }
             "tun.disable" => {
-                self.tun = TunState::default();
+                self.stop_tun();
             }
             _ => bail!("未知操作"),
         }
@@ -285,6 +385,7 @@ pub async fn run() -> Result<()> {
         proxy_task,
         sender,
         tun: TunState::default(),
+        tunnel: None,
     };
     let (input_tx, mut input) = mpsc::channel::<zeroize::Zeroizing<String>>(64);
     std::thread::spawn(move || {
@@ -315,11 +416,12 @@ pub async fn run() -> Result<()> {
           emit(&response(request.id,result.map_err(|e|RpcError{code:"operation_failed".into(),message:e.to_string()})));if shutdown{break;}
          },
          event=events.recv()=>{if let Some((id,attempt,event))=event{if s.workers.get(&id).is_some_and(|w|w.attempt==attempt){if let Ok(state)=serde_json::from_value::<Session>(event["session"].clone()){if state.profile_id==id&&state.attempt_id==attempt{s.sessions.insert(id,state);s.refresh_selection().await;s.publish();}}}}},
-         _=tick.tick()=>{let mut ended=vec![];for(id,w)in &mut s.workers{if w.child.try_wait()?.is_some(){ended.push(id.clone());}}for id in ended{s.workers.remove(&id);if let Some(state)=s.sessions.get_mut(&id){if !["error","disconnected"].contains(&state.status.as_str()){state.status="error".into();state.error=Some("连接进程已停止，请重新连接".into());}state.socks_address=None;state.challenge=None;}s.refresh_selection().await;s.publish();}},
+         _=tick.tick()=>{if let Some(tunnel)=s.tunnel.as_mut(){if let Err(e)=tunnel.ping(){let message=e.to_string();s.stop_tun();s.tun.state="error".into();s.tun.error=Some(message);s.publish();}}let mut ended=vec![];for(id,w)in &mut s.workers{if w.child.try_wait()?.is_some(){ended.push(id.clone());}}for id in ended{s.workers.remove(&id);if let Some(state)=s.sessions.get_mut(&id){if !["error","disconnected"].contains(&state.status.as_str()){state.status="error".into();state.error=Some("连接进程已停止，请重新连接".into());}state.socks_address=None;state.challenge=None;}s.refresh_selection().await;s.publish();}},
          _=terminate.recv()=>break,
          _=tokio::signal::ctrl_c()=>break
         }
     }
+    s.stop_tun();
     for id in s.workers.keys().cloned().collect::<Vec<_>>() {
         let _ = s.stop(&id).await;
     }

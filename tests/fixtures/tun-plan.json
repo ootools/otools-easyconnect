@@ -1,0 +1,1 @@
+{"lease":"1234567890abcdef1234567890abcdef","routes":["10.0.0.0/8"],"domains":["internal.example"],"dns":["10.0.0.53"],"gateways":["203.0.113.7"]}

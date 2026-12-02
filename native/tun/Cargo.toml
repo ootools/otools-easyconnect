@@ -1,0 +1,12 @@
+[package]
+name = "otools-vpn-tun"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tun2proxy = { version = "=0.8.7", default-features = false }
+libc = "0.2"
