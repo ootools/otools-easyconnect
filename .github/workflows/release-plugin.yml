@@ -1,37 +1,92 @@
-name: Release EasyConnect plugin
+name: release-plugin
+run-name: "EasyConnect 插件 · ${{ github.ref_name }}"
+
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      publish_market:
-        description: Publish to OTools marketplace
-        type: boolean
-        default: false
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  build:
     runs-on: macos-15
-    environment: release
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - uses: pnpm/action-setup@v4
-        with: {version: 11.25.0}
+        with:
+          version: 11.25.0
+
       - uses: actions/setup-node@v4
-        with: {node-version: '22', cache: pnpm}
-      - name: Install
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: 安装依赖
         run: pnpm install --frozen-lockfile
-      - name: Build and verify
+
+      - name: 构建并校验 macOS arm64 插件
         run: pnpm pack
-      - name: Release
-        env: {GH_TOKEN: '${{ github.token }}'}
-        run: gh release create "$GITHUB_REF_NAME" --title "EasyConnect $GITHUB_REF_NAME" --generate-notes dist-pack/otools-easyconnect-0.1.0-macos.oplg dist-pack/plugin.json dist-pack/logo.svg dist-pack/SHA256SUMS
-      - name: Publish marketplace
-        if: github.event_name == 'push' || inputs.publish_market
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: easyconnect-macos
+          path: dist-pack/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: easyconnect-macos
+          path: release-assets
+
+      - name: 创建 Release 并上传资产
         env:
-          XYCLOUD_PAT: '${{ secrets.XYCLOUD_PAT }}'
-          GITHUB_REPOSITORY: '${{ github.repository }}'
-          RELEASE_TAG: '${{ github.ref_name }}'
-          RELEASE_VERSION: '0.1.0'
-        run: node scripts/publish-market.mjs
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RELEASE_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('release-assets/plugin.json','utf8')).version")"
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag \
+              --title "EasyConnect v${RELEASE_VERSION}" \
+              --notes "macOS Apple Silicon 首发：多 VPN 常驻切换、独立/统一 SOCKS5、TUN helper、短信验证码。"
+          fi
+          oplg="$(find release-assets -type f -name '*.oplg' -print -quit)"
+          test -n "$oplg"
+          gh release upload "$RELEASE_TAG" "$oplg" \
+            release-assets/plugin.json release-assets/logo.svg release-assets/SHA256SUMS \
+            --clobber
+
+      - name: 发布到 OTools 插件市场
+        env:
+          XYCLOUD_PAT: ${{ secrets.XYCLOUD_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PLUGIN_MANIFEST: release-assets/plugin.json
+          PACK_META: release-assets/meta.json
+          OTOOLS_MARKET_API: ${{ vars.OTOOLS_MARKET_API || 'https://otools-api.lingyun.net/api/v1/otools/plugin/publish' }}
+        run: |
+          export RELEASE_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('release-assets/plugin.json','utf8')).version")"
+          export RELEASE_VERSION
+          node scripts/publish-market.mjs
