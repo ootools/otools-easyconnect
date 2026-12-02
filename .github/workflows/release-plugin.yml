@@ -1,0 +1,36 @@
+name: Release EasyConnect plugin
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish_market:
+        description: Publish to OTools marketplace
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: pnpm}
+      - uses: pnpm/action-setup@v4
+        with: {version: 11.25.0}
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Build and verify
+        run: pnpm pack
+      - name: Release
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: gh release create "$GITHUB_REF_NAME" --title "EasyConnect $GITHUB_REF_NAME" --generate-notes dist-pack/*.oplg dist-pack/plugin.json dist-pack/logo.svg dist-pack/SHA256SUMS
+      - name: Publish marketplace
+        if: github.event_name == 'push' || inputs.publish_market
+        env:
+          XYCLOUD_PAT: '${{ secrets.XYCLOUD_PAT }}'
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          RELEASE_TAG: '${{ github.ref_name }}'
+          RELEASE_VERSION: '0.1.0'
+        run: node scripts/publish-market.mjs

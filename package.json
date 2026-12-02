@@ -9,7 +9,12 @@
     "typecheck": "vue-tsc --noEmit",
     "build": "vite build",
     "dev": "vite --host 127.0.0.1 --port 6586 --strictPort",
-    "preview": "vite preview --host 127.0.0.1 --port 6587 --strictPort"
+    "preview": "vite preview --host 127.0.0.1 --port 6587 --strictPort",
+    "build:native": "node scripts/build-native.mjs",
+    "pack:plugin": "node scripts/pack-plugin.mjs",
+    "verify:plugin": "node scripts/verify-plugin.mjs",
+    "pack": "pnpm build && pnpm build:native && pnpm pack:plugin && pnpm verify:plugin",
+    "market:preflight": "node scripts/publish-market.mjs"
   },
   "dependencies": {
     "vue": "^3.5.27",
