@@ -1,5 +1,4 @@
 use crate::{
-    keychain,
     model::{Profile, Session, Settings, TunState},
     protocol::{Request, RpcError, response},
     proxy::{Selection, serve},
@@ -16,6 +15,16 @@ use tokio::{
     sync::mpsc,
 };
 use zeroize::Zeroize;
+
+fn connection_password(params: &Value) -> Result<zeroize::Zeroizing<String>> {
+    let password = params["password"]
+        .as_str()
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("请输入本次连接密码"))?;
+    ensure!(password.len() <= 16384, "密码过长");
+    Ok(zeroize::Zeroizing::new(password.to_owned()))
+}
+
 struct Worker {
     child: Child,
     input: ChildStdin,
@@ -31,12 +40,13 @@ struct Supervisor {
     sender: mpsc::Sender<(String, String, Value)>,
     tun: TunState,
     tunnel: Option<crate::tun::Tun>,
+    proxy_port: u16,
 }
 impl Supervisor {
     fn snapshot(&self) -> Value {
         let mut sessions: Vec<_> = self.sessions.values().collect();
         sessions.sort_by_key(|s| &s.profile_id);
-        json!({"profiles":self.store.profiles(),"settings":self.store.settings(),"sessions":sessions,"selectedId":self.selected,"proxyAddress":format!("127.0.0.1:{}",self.store.settings().proxy_port),"tun":self.tun,"version":env!("CARGO_PKG_VERSION"),"capabilities":{"platform":"macos","tcp":true,"udp":false,"ipv6":false}})
+        json!({"profiles":self.store.profiles(),"settings":self.store.settings(),"sessions":sessions,"selectedId":self.selected,"proxyAddress":format!("127.0.0.1:{}",self.proxy_port),"tun":self.tun,"version":env!("CARGO_PKG_VERSION"),"capabilities":{"platform":"macos","tcp":true,"udp":false,"ipv6":false}})
     }
     fn publish(&self) {
         emit(&json!({"event":"snapshot","snapshot":self.snapshot()}));
@@ -97,6 +107,47 @@ impl Supervisor {
         self.tunnel.take();
         self.tun = TunState::default();
     }
+    async fn apply_config(&mut self, profiles: Vec<Profile>, settings: Settings) -> Result<()> {
+        let mut next_store = Store::empty();
+        next_store.replace(profiles, settings)?;
+        let next_port = next_store.settings().proxy_port;
+        if self
+            .store
+            .matches(next_store.profiles(), next_store.settings())
+            && self.proxy_port == next_port
+        {
+            return Ok(());
+        }
+        ensure!(self.workers.is_empty(), "请先断开连接再应用新的统一配置");
+        ensure!(!self.tun.enabled, "请先关闭 TUN 再应用新的统一配置");
+        let listener = if self.proxy_port == next_port {
+            None
+        } else {
+            Some(TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, next_port)).await?)
+        };
+        self.sessions.retain(|id, _| {
+            next_store
+                .profiles()
+                .iter()
+                .any(|profile| &profile.id == id)
+        });
+        if self.selected.as_ref().is_some_and(|id| {
+            !next_store
+                .profiles()
+                .iter()
+                .any(|profile| &profile.id == id)
+        }) {
+            self.selected = None;
+        }
+        self.store = next_store;
+        if let Some(listener) = listener {
+            self.proxy_task.abort();
+            self.proxy_task = tokio::spawn(serve(listener, self.selection.clone()));
+            self.proxy_port = next_port;
+        }
+        Ok(())
+    }
+
     async fn stop(&mut self, id: &str) -> Result<()> {
         if self.tun.enabled && self.selected.as_deref() == Some(id) {
             self.stop_tun();
@@ -120,6 +171,11 @@ impl Supervisor {
         let id = params["profileId"].as_str().unwrap_or("").to_owned();
         match method {
             "snapshot" => return Ok(self.snapshot()),
+            "config.apply" => {
+                let profiles: Vec<Profile> = serde_json::from_value(params["profiles"].clone())?;
+                let settings: Settings = serde_json::from_value(params["settings"].clone())?;
+                self.apply_config(profiles, settings).await?;
+            }
             "profiles.save" => {
                 let p: Profile = serde_json::from_value(params["profile"].clone())?;
                 p.validate()?;
@@ -131,18 +187,10 @@ impl Supervisor {
                     p.socks_port != Some(self.store.settings().proxy_port),
                     "连接端口不能与统一入口相同"
                 );
-                if p.save_password {
-                    if let Some(password) = params["password"].as_str().filter(|s| !s.is_empty()) {
-                        keychain::save(&p.id, password)?;
-                    }
-                } else {
-                    keychain::delete(&p.id)?;
-                }
                 self.store.upsert(p)?;
             }
             "profiles.delete" => {
                 self.stop(&id).await?;
-                keychain::delete(&id)?;
                 self.store.delete(&id)?;
                 self.sessions.remove(&id);
                 if self.selected.as_deref() == Some(&id) {
@@ -158,6 +206,7 @@ impl Supervisor {
                     .find(|p| p.id == id)
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!("连接不存在"))?;
+                let mut password = connection_password(params)?;
                 if let Some(tunnel) = self.tunnel.as_mut() {
                     let mut plan = tunnel.plan.clone();
                     let u = url::Url::parse(&p.gateway)?;
@@ -177,17 +226,6 @@ impl Supervisor {
                         }
                     }
                     tunnel.update(plan)?;
-                }
-                let mut password =
-                    if let Some(password) = params["password"].as_str().filter(|s| !s.is_empty()) {
-                        zeroize::Zeroizing::new(password.to_owned())
-                    } else {
-                        keychain::load(&id)
-                            .map_err(|_| anyhow::anyhow!("请输入密码，或先将密码保存在钥匙串"))?
-                    };
-                ensure!(password.len() <= 16384, "密码过长");
-                if p.save_password {
-                    keychain::save(&id, &password)?;
                 }
                 let attempt = uuid::Uuid::new_v4().to_string();
                 let mut cmd = Command::new(std::env::current_exe()?);
@@ -303,12 +341,14 @@ impl Supervisor {
                 settings.validate()?;
                 if settings.proxy_port != self.store.settings().proxy_port {
                     ensure!(!self.tun.enabled, "请先关闭 TUN 再修改端口");
+                    let next_port = settings.proxy_port;
                     let listener =
                         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, settings.proxy_port))
                             .await?;
                     self.store.set_settings(settings)?;
                     self.proxy_task.abort();
                     self.proxy_task = tokio::spawn(serve(listener, self.selection.clone()));
+                    self.proxy_port = next_port;
                 } else {
                     self.store.set_settings(settings)?;
                 }
@@ -323,9 +363,6 @@ impl Supervisor {
                 })
                 .await??;
                 return Ok(json!({"sha256":pin}));
-            }
-            "credentials.delete" => {
-                keychain::delete(&id)?;
             }
             "tun.enable" => {
                 ensure!(self.tunnel.is_none(), "TUN 已开启");
@@ -363,7 +400,12 @@ pub async fn run() -> Result<()> {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                 .join("Library/Application Support/OTools/EasyConnect")
         });
-    let store = Store::open(&root)?;
+    std::fs::create_dir_all(&root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+    }
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -371,8 +413,9 @@ pub async fn run() -> Result<()> {
         .open(root.join("supervisor.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)
         .map_err(|_| anyhow::anyhow!("后台服务已运行，请重新打开插件"))?;
-    let listener =
-        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, store.settings().proxy_port)).await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let proxy_port = listener.local_addr()?.port();
+    let store = Store::empty();
     let selection = Arc::new(Selection::default());
     let proxy_task = tokio::spawn(serve(listener, selection.clone()));
     let (sender, mut events) = mpsc::channel(128);
@@ -386,6 +429,7 @@ pub async fn run() -> Result<()> {
         sender,
         tun: TunState::default(),
         tunnel: None,
+        proxy_port,
     };
     let (input_tx, mut input) = mpsc::channel::<zeroize::Zeroizing<String>>(64);
     std::thread::spawn(move || {
@@ -405,7 +449,6 @@ pub async fn run() -> Result<()> {
         }
     });
     emit(&json!({"event":"ready","protocol":1}));
-    s.publish();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -426,4 +469,27 @@ pub async fn run() -> Result<()> {
     s.proxy_task.abort();
     drop(lock);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connection_password;
+    use serde_json::json;
+
+    #[test]
+    fn connection_never_loads_a_password_from_a_persistence_preference() {
+        assert!(
+            connection_password(&json!({"profileId": "office", "savePassword": true})).is_err()
+        );
+        assert!(connection_password(&json!({"profileId": "office", "password": ""})).is_err());
+        assert!(connection_password(&json!({"password": 123})).is_err());
+    }
+
+    #[test]
+    fn connection_accepts_only_a_bounded_explicit_rpc_password() {
+        let value =
+            connection_password(&json!({"password": " 001234 ", "savePassword": false})).unwrap();
+        assert_eq!(value.as_str(), " 001234 ");
+        assert!(connection_password(&json!({"password": "a".repeat(16385)})).is_err());
+    }
 }

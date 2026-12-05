@@ -40,5 +40,15 @@
       "bin": "vpn-tun"
     }
   ],
-  "openSourceUrl": "https://github.com/ootools/otools-easyconnect"
+  "openSourceUrl": "https://github.com/ootools/otools-easyconnect",
+  "pluginData": {
+    "provides": [
+      "easyconnect.profile.v1",
+      "easyconnect.settings.v1"
+    ],
+    "localOnly": [
+      "easyconnect.profile.v1",
+      "easyconnect.settings.v1"
+    ]
+  }
 }
